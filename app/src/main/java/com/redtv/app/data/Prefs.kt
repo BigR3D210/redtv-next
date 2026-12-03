@@ -60,6 +60,9 @@ class Prefs(context: Context, private val store: TextStore = PrivateStore(contex
     fun setSectionSort(section:String,mode:String) {sp.edit().putString(scope("sort_$section"),mode).apply()}
     fun usFirst(section:String)=sp.getBoolean(scope("us_first_$section"),section==Section.LIVE || section==Section.SPORTS)
     fun setUsFirst(section:String,value:Boolean) {sp.edit().putBoolean(scope("us_first_$section"),value).apply()}
+    /** Starred channels sort to the top of a section (below pinned ones). On by default for Sports. */
+    fun favoritesFirst(section:String)=sp.getBoolean(scope("fav_first_$section"),section==Section.SPORTS)
+    fun setFavoritesFirst(section:String,value:Boolean) {sp.edit().putBoolean(scope("fav_first_$section"),value).apply()}
     fun browseCountries(section:String):Set<String> = sp.getStringSet(scope("browse_countries_$section"),
         if(section==Section.LIVE || section==Section.SPORTS)setOf("AU","CA") else emptySet()).orEmpty().toSet()
     fun setBrowseCountries(section:String,values:Set<String>) {sp.edit().putStringSet(scope("browse_countries_$section"),values.toSet()).apply()}
@@ -151,6 +154,7 @@ class Prefs(context: Context, private val store: TextStore = PrivateStore(contex
             else -> {val ranks=this.list("order").withIndex().associate {it.value to it.index};if(ranks.isEmpty())items else items.sortedBy {ranks[it.id] ?: Int.MAX_VALUE}}
         }
         if(section!=null && usFirst(section))sorted=sorted.sortedBy {if(BrowseGroups.country(it.category)=="US")0 else 1}
+        if(section!=null && favoritesFirst(section)){val favs=favorites();if(favs.isNotEmpty())sorted=sorted.sortedBy {if(it.id in favs)0 else 1}}
         val pins=pinned().withIndex().associate {it.value to it.index}
         return if(pins.isEmpty())sorted else sorted.sortedBy {pins[it.id] ?: Int.MAX_VALUE}
     }

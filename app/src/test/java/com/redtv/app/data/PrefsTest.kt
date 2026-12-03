@@ -68,6 +68,18 @@ class PrefsTest {
         prefs.activeProfileId="other"
         assertEquals("custom",prefs.sectionSort(Section.SPORTS))
     }
+    @Test fun sportsFavoritesSortFirstButPinsStayOnTop() {
+        val a=Channel("a","A","https://example.test/a",category="US| SPORTS")
+        val b=Channel("b","B","https://example.test/b",category="US| SPORTS")
+        val c=Channel("c","C","https://example.test/c",category="US| SPORTS")
+        prefs.toggleFavorite(c.id)
+        assertEquals(listOf("c","a","b"),prefs.orderedChannels(listOf(a,b,c),Section.SPORTS).map{it.id})
+        assertEquals(listOf("a","b","c"),prefs.orderedChannels(listOf(a,b,c),Section.LIVE).map{it.id})
+        prefs.togglePinned(b.id)
+        assertEquals(listOf("b","c","a"),prefs.orderedChannels(listOf(a,b,c),Section.SPORTS).map{it.id})
+        prefs.setFavoritesFirst(Section.SPORTS,false)
+        assertEquals(listOf("b","a","c"),prefs.orderedChannels(listOf(a,b,c),Section.SPORTS).map{it.id})
+    }
     @Test fun episodeHistorySurvivesCatalogRemovalAndCompletionClearsResume() {
         prefs.activeProfileId="a"
         val episode=Channel("a:ep_1","Episode one","https://example.test/1",kind=ContentKind.EPISODE)

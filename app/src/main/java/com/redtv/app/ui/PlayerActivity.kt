@@ -164,11 +164,12 @@ class PlayerActivity : AppCompatActivity() {
         }.show()
     }
 
-    /** Opens the guide in pick mode with this channel already selected; it becomes the main view. */
+    /** Returns to the browser (same section) in multiview pick mode with this channel checked as the main view. */
     private fun openMultiview() {
         val ch = engine?.channel ?: queue.getOrNull(index) ?: return
-        startActivity(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_PICK_MAX, 4)
-            .putExtra(GuideActivity.EXTRA_PICK_WATCH, true).putStringArrayListExtra(GuideActivity.EXTRA_PICKED, arrayListOf(ch.id)))
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_MULTI_WITH, ch.id))
+        finish()
     }
 
     private fun languageOptions() {

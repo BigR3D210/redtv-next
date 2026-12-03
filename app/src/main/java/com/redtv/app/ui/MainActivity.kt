@@ -52,6 +52,10 @@ class MainActivity : AppCompatActivity() {
     private var resumeRefresh = false
     private var previewJob: Job? = null
     private var previewEngine: PlaybackEngine? = null
+    /** In-place multiview picking: OK checks channels in the current section, MENU watches, BACK cancels. */
+    private val multiPick=linkedSetOf<String>()
+    private var multiPicking=false
+    private val pickBack=object:androidx.activity.OnBackPressedCallback(false){override fun handleOnBackPressed(){exitMultiPick()}}
     private fun stopPreview() {
         previewChannelId=null
         previewJob?.cancel(); previewJob=null
@@ -112,6 +116,8 @@ class MainActivity : AppCompatActivity() {
         category=state?.getString("category") ?: defaultCategory()
         focusedId=state?.getString("focus")
         adapter=ChannelAdapter(prefs,{ch,_->openItem(ch)},::contextMenu,::channelFocused)
+        onBackPressedDispatcher.addCallback(this,pickBack)
+        intent.getStringExtra(EXTRA_MULTI_WITH)?.let {intent.removeExtra(EXTRA_MULTI_WITH);startMultiPick(it)}
         b.channelGrid.layoutManager=GridLayoutManager(this,4)
         b.channelGrid.adapter=adapter
         b.categoryList.layoutManager=LinearLayoutManager(this)
@@ -168,7 +174,7 @@ class MainActivity : AppCompatActivity() {
                 if(generation!=loadGeneration)return@launch
                 catalog=ContentRepository.allChannels()
                 rebuildCategories()
-                b.title.text="Red TV Next"
+                updateMultiTitle()
                 if(!prefs.hasSource()) {showEmpty("Your player, your library. Add a source, or use Tools to open a link or local video.");return@launch}
                 if(cached)b.progress.visibility=View.GONE
                 ContentRepository.reload(prefs)
@@ -275,7 +281,50 @@ class MainActivity : AppCompatActivity() {
             }) else b.emptyState.visibility=View.GONE
         }
     }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent);setIntent(intent)
+        intent.getStringExtra(EXTRA_MULTI_WITH)?.let {intent.removeExtra(EXTRA_MULTI_WITH);startMultiPick(it)}
+    }
+    override fun onKeyDown(keyCode:Int,event:android.view.KeyEvent?):Boolean {
+        if(multiPicking && (keyCode==android.view.KeyEvent.KEYCODE_MENU || keyCode==android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)){watchMultiPick();return true}
+        return super.onKeyDown(keyCode,event)
+    }
+    private fun startMultiPick(firstId:String?) {
+        multiPicking=true;multiPick.clear();firstId?.let {multiPick.add(it)}
+        pickBack.isEnabled=true;adapter.setPicked(multiPick.toList());updateMultiTitle()
+        toast(if(firstId!=null)"Multiview: your channel is the main view. Press OK on up to 3 more, then MENU to watch." else "Multiview: press OK on 2 to 4 channels, then MENU to watch. BACK cancels.")
+    }
+    private fun exitMultiPick() {
+        multiPicking=false;multiPick.clear();pickBack.isEnabled=false;adapter.setPicked(emptyList());updateMultiTitle()
+    }
+    private fun toggleMultiPick(ch:Channel) {
+        if(ch.isSeries || ch.streamUrl.isBlank()){toast("Pick live channels or videos for multiview.");return}
+        if(ch.id in multiPick)multiPick.remove(ch.id)
+        else if(multiPick.size<4)multiPick.add(ch.id)
+        else {toast("Up to 4 channels. Press OK on a checked one to remove it.");return}
+        adapter.setPicked(multiPick.toList());updateMultiTitle()
+        if(multiPick.size==4)toast("4 selected. Press MENU to watch.")
+    }
+    private fun updateMultiTitle() {
+        b.title.text=if(multiPicking)"Multiview • ${multiPick.size} selected • OK picks • MENU watches • BACK cancels" else "Red TV Next"
+    }
+    /** Opens multiview. The section on screen goes along so "Add channel" can pick from it. */
+    private fun watchMultiPick() {
+        val chosen=multiPick.mapNotNull {id->displayed.firstOrNull {it.id==id} ?: ContentRepository.channelById(id)}
+        if(chosen.size<2){toast("Select at least two channels.");return}
+        val pool=displayed.filter {!it.isSeries && it.streamUrl.isNotBlank()}.take(3000)
+        val poolTitle=category
+        exitMultiPick();returnFocusPending=true;stopPreview()
+        lifecycleScope.launch {
+            // Pool first: the last queue created stays in memory, and that should be the chosen channels.
+            val poolKey=withContext(Dispatchers.IO){ContentRepository.createQueue(this@MainActivity,pool)}
+            val key=withContext(Dispatchers.IO){ContentRepository.createQueue(this@MainActivity,chosen)}
+            startActivity(Intent(this@MainActivity,MultiViewActivity::class.java).putExtra(PlayerActivity.EXTRA_QUEUE,key)
+                .putExtra(MultiViewActivity.EXTRA_PANES,chosen.size).putExtra(MultiViewActivity.EXTRA_POOL,poolKey).putExtra(MultiViewActivity.EXTRA_POOL_TITLE,poolTitle))
+        }
+    }
     private fun openItem(ch:Channel) {
+        if(multiPicking){toggleMultiPick(ch);return}
         focusedId=ch.id
         if(ch.isSeries) {
             startActivity(Intent(this,SeriesActivity::class.java).putExtra(SeriesActivity.EXTRA_SERIES_ID,ch.id).putExtra(SeriesActivity.EXTRA_TITLE,ch.name))
@@ -310,12 +359,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private fun contextMenu(ch:Channel) {
-        val items=arrayOf(if(prefs.isFavorite(ch.id))"Remove favorite" else "Add favorite",
+        val quick=!(prefs.isFavorite(ch.id) && prefs.isPinned(ch.id))
+        val items=(if(quick)arrayOf("★ Favorite + pin to top") else emptyArray<String>())+arrayOf(if(prefs.isFavorite(ch.id))"Remove favorite" else "Add favorite",
             if(prefs.isPinned(ch.id))"Unpin" else "Pin to top",
             if(prefs.isHidden(ch.id))"Unhide" else "Hide",
             "Rename","Change category","Move earlier","Move later","Play now","Remove from history","Mark watched")
         AlertDialog.Builder(this).setTitle(ch.name).setItems(items){_,which->
-            when(which) {
+            when(if(quick)which-1 else which) {
+                -1->{if(!prefs.isFavorite(ch.id))prefs.toggleFavorite(ch.id);if(!prefs.isPinned(ch.id))prefs.togglePinned(ch.id)}
                 0->prefs.toggleFavorite(ch.id)
                 1->prefs.togglePinned(ch.id)
                 2->prefs.toggleHidden(ch.id)
@@ -363,6 +414,8 @@ class MainActivity : AppCompatActivity() {
                 prefs.setSectionSort(target,modes[i]);d.dismiss();rebuildCategories()
             }.setNeutralButton(if(prefs.usFirst(target))"US first: ON" else "US first: OFF"){_,_->
                 prefs.setUsFirst(target,!prefs.usFirst(target));rebuildCategories();sortSection()
+            }.setPositiveButton(if(prefs.favoritesFirst(target))"Favorites first: ON" else "Favorites first: OFF"){_,_->
+                prefs.setFavoritesFirst(target,!prefs.favoritesFirst(target));rebuildCategories();sortSection()
             }.setNegativeButton("Done",null).show()
     }
     private fun browseSettings() {
@@ -398,9 +451,9 @@ class MainActivity : AppCompatActivity() {
             when(i){0->prefs.autoPlay=value;1->prefs.subtitleEnabled=value;2->prefs.hideDuplicates=value;3->prefs.channelPreview=value}
         }.setPositiveButton("Done"){_,_->applyFilter()}.show()
     }
-    /** Multiview channels are picked from the TV guide; the first one picked is the main view. */
+    /** Multiview channels are picked right in the browser; the first one picked is the main view. */
     private fun multiview() {
-        startActivity(Intent(this,GuideActivity::class.java).putExtra(GuideActivity.EXTRA_PICK_MAX,4).putExtra(GuideActivity.EXTRA_PICK_WATCH,true))
+        startMultiPick(null)
     }
     private fun joinRoom() {
         val address=EditText(this).apply {hint="Host TV URL, e.g. http://192.168.1.20:8091";inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI}
@@ -451,6 +504,5 @@ class MainActivity : AppCompatActivity() {
     }
     private fun showEmpty(message:String){b.emptyState.text=message;b.emptyState.visibility=View.VISIBLE}
     private fun toast(message:String){Toast.makeText(this,message,Toast.LENGTH_LONG).show()}
+    companion object { const val EXTRA_MULTI_WITH="multiWith" }
 }
-
-

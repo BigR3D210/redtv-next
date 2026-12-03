@@ -18,6 +18,13 @@ class ChannelAdapter(private val prefs:Prefs,private val onClick:(Channel,Int)->
                      private val onFocus:(Channel?)->Unit = {}):
     RecyclerView.Adapter<ChannelAdapter.VH>() {
     private var currentList:List<ChannelRow> = emptyList()
+    /** Channels checked for multiview, in pick order (first = main view). */
+    private var picked:List<String> = emptyList()
+    fun setPicked(ids:List<String>) {
+        val touched=(picked+ids).toSet();picked=ids.toList()
+        // Payload update keeps the same view holder, so D-pad focus stays on the card.
+        touched.forEach {id->val i=indexOfId(id);if(i>=0)notifyItemChanged(i,PICK)}
+    }
     init {setHasStableIds(true)}
     override fun getItemId(position:Int):Long = currentList[position].channel.id.fold(-3750763034362895579L){hash,char->(hash xor char.code.toLong())*1099511628211L}
     fun channelAt(position:Int)=currentList.getOrNull(position)?.channel
@@ -80,6 +87,16 @@ class ChannelAdapter(private val prefs:Prefs,private val onClick:(Channel,Int)->
         holder.itemView.setOnLongClickListener {onLongPress(ch);true}
         holder.itemView.setOnFocusChangeListener { _, focused -> onFocus(if(focused) ch else null) }
         if(holder.itemView.hasFocus())onFocus(ch)
+        bindPick(holder,row)
     }
+    override fun onBindViewHolder(holder:VH,position:Int,payloads:MutableList<Any>) {
+        if(payloads.isEmpty())onBindViewHolder(holder,position) else bindPick(holder,getItem(position))
+    }
+    private fun bindPick(holder:VH,row:ChannelRow) {
+        val n=picked.indexOf(row.channel.id)
+        holder.name.text=if(n>=0)"✓ "+row.channel.name else row.channel.name
+        holder.sub.text=if(n>=0)"Multiview #${n+1}"+(if(n==0)" • main" else "") else row.subtitle
+    }
+    private companion object { val PICK=Any() }
 }
 

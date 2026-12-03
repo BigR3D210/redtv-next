@@ -55,6 +55,9 @@ class MultiViewActivity : AppCompatActivity() {
     private var stageW = 0
     private var stageH = 0
 
+    /** Channels from the browser section multiview was opened from, for "Add channel". */
+    private val pool by lazy { intent.getStringExtra(EXTRA_POOL)?.let { ContentRepository.readQueue(this, it) }.orEmpty() }
+
     private val guidePick = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val id = result.data?.getStringArrayListExtra(GuideActivity.EXTRA_PICKED)?.firstOrNull()
         val ch = id?.let { ContentRepository.channelById(it) }
@@ -275,13 +278,24 @@ class MultiViewActivity : AppCompatActivity() {
     }
 
     private fun pickChannel(index: Int) {
+        val title = intent.getStringExtra(EXTRA_POOL_TITLE)?.takeIf { it.isNotBlank() } ?: "the section you came from"
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (pool.isNotEmpty()) actions += item("From $title") { pickFromList(index, pool, title) }
+        actions += item("Search by name") { searchChannel(index) }
+        actions += item("Pick from TV guide") {
+            pickingFor = index
+            guidePick.launch(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_PICK_MAX, 1))
+        }
         AlertDialog.Builder(this).setTitle(if (index < channels.size) "Replace channel" else "Add channel")
-            .setItems(arrayOf("Pick from TV guide", "Search by name")) { _, n ->
-                if (n == 0) {
-                    pickingFor = index
-                    guidePick.launch(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_PICK_MAX, 1))
-                } else searchChannel(index)
-            }.setNegativeButton("Cancel", null).show()
+            .setItems(actions.map { it.first }.toTypedArray()) { _, n -> actions[n].second() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun pickFromList(index: Int, list: List<Channel>, title: String) {
+        val options = list.filter { c -> channels.none { it.id == c.id } }
+        AlertDialog.Builder(this).setTitle(title).setItems(options.map { prefs.displayChannel(it).name }.toTypedArray()) { _, n ->
+            setPaneChannel(index, options[n])
+        }.setNegativeButton("Cancel", null).show()
     }
 
     private fun searchChannel(index: Int) {
@@ -341,6 +355,8 @@ class MultiViewActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_PANES = "panes"
+        const val EXTRA_POOL = "pool"
+        const val EXTRA_POOL_TITLE = "poolTitle"
         private const val MAX_PANES = 4
         private const val STAGGER_MS = 800L
         private const val BORDER = 6
