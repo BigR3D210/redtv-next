@@ -11,6 +11,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -23,7 +24,8 @@ import com.redtv.app.net.Http
 @UnstableApi
 class PlaybackEngine(context: Context, private val prefs: Prefs,
                      private val status: (String?) -> Unit,
-                     private val ended: () -> Unit = {}, private val recordHistory: Boolean = true) {
+                     private val ended: () -> Unit = {}, private val recordHistory: Boolean = true,
+                     compactBuffer: Boolean = false) {
     private val handler = Handler(Looper.getMainLooper())
     private val policy = PlaybackPolicy()
     private val http = DefaultHttpDataSource.Factory().setUserAgent(Http.userAgent)
@@ -31,8 +33,11 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
     private val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
     val player: ExoPlayer = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setMediaSourceFactory(sources)
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)
-            .setTargetBufferBytes(24 * 1024 * 1024).build()).build()
+        .setLoadControl(
+            if (compactBuffer) DefaultLoadControl.Builder().setBufferDurationsMs(8_000, 15_000, 1_000, 2_000)
+                .setTargetBufferBytes(8 * 1024 * 1024).build()
+            else DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 30_000, 1_000, 3_000)
+                .setTargetBufferBytes(24 * 1024 * 1024).build()).build()
     var channel: Channel? = null
         private set
     private var released = false
@@ -49,13 +54,25 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
             scheduleRetry()
         }
     }
-    private fun scheduleRetry() {
+    private fun scheduleRetry(reason: String? = null) {
         handler.removeCallbacks(retry)
         handler.removeCallbacks(stalled)
         handler.removeCallbacks(stable)
         val wait=policy.retryDelay()
-        status(if(wait != null) "Connection interrupted. Retrying…" else "Unable to play. Open Options to retry or choose another item.")
+        status(when {
+            wait != null && reason != null -> "$reason. Retrying…"
+            wait != null -> "Connection interrupted. Retrying…"
+            reason != null -> "$reason. Open Options to retry."
+            else -> "Unable to play. Open Options to retry or choose another item."
+        })
         if(wait != null) handler.postDelayed(retry,wait)
+    }
+    /** Errors that retrying cannot fix (no free hardware decoder) stop immediately with a clear message. */
+    private fun stopWithReason(reason: String) {
+        handler.removeCallbacks(retry)
+        handler.removeCallbacks(stalled)
+        handler.removeCallbacks(stable)
+        status("$reason. Open Options to retry.")
     }
     private val checkpoint = object : Runnable {
         override fun run() { if (!released) { save(); handler.postDelayed(this, 10_000) } }
@@ -81,7 +98,18 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                scheduleRetry()
+                when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+                        stopWithReason("No free video decoder on this device. Try fewer panes")
+                    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+                        val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                        scheduleRetry(if (code != null && code in PROVIDER_LIMIT_CODES)
+                            "Provider refused another stream (HTTP $code). Your plan may limit connections" else null)
+                    }
+                    else -> scheduleRetry()
+                }
             }
         })
         handler.postDelayed(checkpoint, 10_000)
@@ -100,6 +128,19 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
         player.setMediaItem(MediaItem.fromUri(item.streamUrl), if (item.isVod) position.coerceAtLeast(0) else C.TIME_UNSET)
         player.playWhenReady = playing
         player.prepare()
+    }
+
+    /** Caps the picked rendition (adaptive streams only) so several panes fit the device's decoders. */
+    fun limitVideoSize(width: Int, height: Int) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setMaxVideoSize(width, height).build()
+    }
+
+    /** Muted panes skip audio decoding entirely; several live audio outputs can stall Fire TV playback. */
+    fun setAudioEnabled(enabled: Boolean) {
+        player.volume = if (enabled) 1f else 0f
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !enabled).build()
     }
 
     fun retryManually() {
@@ -123,5 +164,9 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
         released = true
         handler.removeCallbacksAndMessages(null)
         player.release()
+    }
+
+    private companion object {
+        val PROVIDER_LIMIT_CODES = setOf(401, 403, 429, 458, 509)
     }
 }

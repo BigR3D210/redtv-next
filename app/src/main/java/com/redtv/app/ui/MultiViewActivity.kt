@@ -1,7 +1,10 @@
 package com.redtv.app.ui
 
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -17,13 +20,20 @@ import com.redtv.app.data.ContentRepository
 import com.redtv.app.data.Prefs
 import com.redtv.app.model.Channel
 
-/** Each pane owns its decoder. Muting happens before playback starts. */
+/**
+ * Each pane owns its decoder. Panes never change alpha: a translucent parent blanks a SurfaceView on
+ * Fire OS (Android 9 and older), which made only the highlighted pane show video.
+ * Panes start staggered, cap their resolution, and only the audio pane decodes audio.
+ */
 @UnstableApi
 class MultiViewActivity : AppCompatActivity() {
     private lateinit var prefs: Prefs
     private lateinit var root: LinearLayout
     private val channels = mutableListOf<Channel>()
     private val engines = mutableListOf<PlaybackEngine>()
+    private val labels = mutableListOf<TextView>()
+    private val frames = mutableListOf<FrameLayout>()
+    private val starter = Handler(Looper.getMainLooper())
     private val positions = mutableMapOf<String, Long>()
     private var active = 0
     private var capacity = 2
@@ -51,6 +61,8 @@ class MultiViewActivity : AppCompatActivity() {
     private fun rememberQueue() { queueKey = ContentRepository.createQueue(this, channels) }
 
     private fun releasePlayers() {
+        starter.removeCallbacksAndMessages(null)
+        labels.clear(); frames.clear()
         engines.forEach { engine -> engine.channel?.let { positions[it.id] = engine.player.currentPosition }; engine.release() }
         engines.clear()
     }
@@ -59,7 +71,7 @@ class MultiViewActivity : AppCompatActivity() {
         releasePlayers()
         root.removeAllViews()
         val help = Button(this).apply {
-            text = "${capacity} views • Select a pane for audio and options • Menu changes layout"
+            text = "${capacity} views • OK on a pane for audio and options • Menu changes layout"
             setOnClickListener { layoutOptions() }
         }
         root.addView(help, LinearLayout.LayoutParams(-1, -2))
@@ -72,11 +84,13 @@ class MultiViewActivity : AppCompatActivity() {
                 val frame = FrameLayout(this).apply {
                     isFocusable = true
                     isClickable = true
-                    setPadding(4, 4, 4, 4)
-                    setBackgroundColor(if (i == active) 0xFFE53935.toInt() else 0xFF333333.toInt())
-                    setOnFocusChangeListener { v, focused -> v.alpha = if (focused) 1f else .85f }
+                    setPadding(6, 6, 6, 6)
+                    background = paneBorder(i, false)
+                    // Border only. Never touch alpha here (see class comment).
+                    setOnFocusChangeListener { v, focused -> v.background = paneBorder(i, focused) }
                     setOnClickListener { if (i < channels.size) { setAudio(i); paneOptions(i) } else pickChannel(i) }
                 }
+                frames.add(frame)
                 row.addView(frame, LinearLayout.LayoutParams(0, -1, 1f).apply { setMargins(3, 3, 3, 3) })
                 val ch = channels.getOrNull(i)
                 if (ch == null) {
@@ -86,11 +100,20 @@ class MultiViewActivity : AppCompatActivity() {
                     frame.addView(view, FrameLayout.LayoutParams(-1, -1))
                     val label = TextView(this).apply { text = prefs.displayChannel(ch).name; setTextColor(-1); setBackgroundColor(0xAA000000.toInt()); setPadding(12, 8, 12, 8) }
                     frame.addView(label, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
-                    val engine = PlaybackEngine(this, prefs, { status -> label.text = prefs.displayChannel(ch).name + if (status != null) " — $status" else "" })
-                    engine.player.volume = if (i == active) 1f else 0f
+                    labels.add(label)
+                    val pane = engines.size
+                    val engine = PlaybackEngine(this, prefs, { status ->
+                        val current = channels.getOrNull(pane) ?: ch
+                        label.text = prefs.displayChannel(current).name + if (status != null) " • $status" else ""
+                    }, compactBuffer = true)
+                    if (capacity == 4) engine.limitVideoSize(960, 540) else engine.limitVideoSize(1280, 720)
+                    engine.setAudioEnabled(i == active)
                     view.player = engine.player
-                    engine.play(ch, positions[ch.id] ?: if (ch.isVod) prefs.resumePosition(ch.id) else 0)
                     engines.add(engine)
+                    val start = positions[ch.id] ?: if (ch.isVod) prefs.resumePosition(ch.id) else 0L
+                    // Stagger starts so decoders and provider connections are not all opened at once.
+                    if (pane == 0) engine.play(ch, start)
+                    else { label.text = prefs.displayChannel(ch).name + " • Starting…"; starter.postDelayed({ engine.play(ch, start) }, pane * STAGGER_MS) }
                 }
                 if (i == active) frame.requestFocus()
             }
@@ -98,7 +121,28 @@ class MultiViewActivity : AppCompatActivity() {
         rememberQueue()
     }
 
-    private fun setAudio(i: Int) { active = i; engines.forEachIndexed { n, e -> e.player.volume = if (n == i) 1f else 0f } }
+    private fun setAudio(i: Int) {
+        active = i
+        engines.forEachIndexed { n, e -> e.setAudioEnabled(n == i) }
+        frames.forEachIndexed { n, f -> f.background = paneBorder(n, f.hasFocus()) }
+    }
+
+    /** White = highlighted, red = the pane you hear, grey = others. */
+    private fun paneBorder(i: Int, focused: Boolean) = GradientDrawable().apply {
+        setColor(0xFF000000.toInt())
+        setStroke(6, when { focused -> 0xFFFFFFFF.toInt(); i == active -> 0xFFE53935.toInt(); else -> 0xFF333333.toInt() })
+    }
+
+    /** Swaps one pane in place so the other panes keep playing. */
+    private fun replacePane(index: Int, ch: Channel) {
+        val engine = engines.getOrNull(index)
+        if (index >= channels.size || engine == null) { if (index < channels.size) channels[index] = ch else channels.add(ch); render(); return }
+        engine.channel?.let { positions[it.id] = engine.player.currentPosition }
+        channels[index] = ch
+        labels.getOrNull(index)?.text = prefs.displayChannel(ch).name
+        engine.play(ch, positions[ch.id] ?: if (ch.isVod) prefs.resumePosition(ch.id) else 0L)
+        rememberQueue()
+    }
 
     private fun paneOptions(i: Int) {
         AlertDialog.Builder(this).setTitle(channels[i].name).setItems(arrayOf("Listen to this pane", "Full screen", "Replace channel", "Remove pane", "Retry")) { _, option ->
@@ -122,8 +166,7 @@ class MultiViewActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Find a channel").setView(input).setPositiveButton("Search") { _, _ ->
             val matches = choices.filter { it.name.contains(input.text.toString(), true) }.take(200)
             AlertDialog.Builder(this).setTitle("Choose a channel").setItems(matches.map { prefs.displayChannel(it).name }.toTypedArray()) { _, chosen ->
-                if (index < channels.size) channels[index] = matches[chosen] else channels.add(matches[chosen])
-                render()
+                replacePane(index, matches[chosen])
             }.setNegativeButton("Cancel", null).show()
         }.setNegativeButton("Cancel", null).show()
     }
@@ -151,5 +194,8 @@ class MultiViewActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
     }
     override fun onStop() { releasePlayers(); super.onStop() }
-    companion object { const val EXTRA_PANES = "panes" }
+    companion object {
+        const val EXTRA_PANES = "panes"
+        private const val STAGGER_MS = 800L
+    }
 }
