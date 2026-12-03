@@ -1,5 +1,6 @@
 package com.redtv.app.ui
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -138,12 +139,13 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun options() {
-        val choices = arrayOf("Retry playback", "Previous channel", "Picture size", "Audio track", "Subtitles / CC",
+        val choices = arrayOf("Multiview with this channel", "Retry playback", "Previous channel", "Picture size", "Audio track", "Subtitles / CC",
             "Auto-play next episode: ${if (prefs.autoPlay) "On" else "Off"}", "Sleep timer",
             if (host != null) "Stop sharing playback" else "Share playback with another TV",
             if (following) "Stop following TV" else "Playback language preferences")
         AlertDialog.Builder(this).setTitle("Playback options").setItems(choices) { _, which ->
-            when (which) {
+            when (which - 1) {
+                -1 -> openMultiview()
                 0 -> engine?.retryManually()
                 1 -> switchTo(previous)
                 2 -> AlertDialog.Builder(this).setTitle("Picture size").setItems(arrayOf("Fit", "Stretch", "Zoom")) { _, n -> prefs.resizeMode = ratios[n]; b.playerView.resizeMode = ratios[n] }.show()
@@ -160,6 +162,13 @@ class PlayerActivity : AppCompatActivity() {
                 8 -> if (following) { stopRoom(); intent.removeExtra(EXTRA_ROOM_URL); intent.removeExtra(EXTRA_ROOM_TOKEN) } else languageOptions()
             }
         }.show()
+    }
+
+    /** Opens the guide in pick mode with this channel already selected; it becomes the main view. */
+    private fun openMultiview() {
+        val ch = engine?.channel ?: queue.getOrNull(index) ?: return
+        startActivity(Intent(this, GuideActivity::class.java).putExtra(GuideActivity.EXTRA_PICK_MAX, 4)
+            .putExtra(GuideActivity.EXTRA_PICK_WATCH, true).putStringArrayListExtra(GuideActivity.EXTRA_PICKED, arrayListOf(ch.id)))
     }
 
     private fun languageOptions() {
