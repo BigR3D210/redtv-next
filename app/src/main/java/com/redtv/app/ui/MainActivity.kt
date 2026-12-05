@@ -155,7 +155,8 @@ class MainActivity : AppCompatActivity() {
         else if(resumeRefresh) { rebuildCategories();resumeRefresh=false }
         sportsRefreshJob?.cancel()
         sportsRefreshJob=lifecycleScope.launch {
-            while(isActive){delay(30_000);if(section==Section.SPORTS && category==SportsNow.LIVE_NOW && b.search.text.isNullOrBlank())applyFilter()}
+            delay(5_000);checkSportsAlerts()
+            while(isActive){delay(30_000);checkSportsAlerts();if(section==Section.SPORTS && category==SportsNow.LIVE_NOW && b.search.text.isNullOrBlank())applyFilter()}
         }
     }
     override fun onPause() { sportsRefreshJob?.cancel();stopPreview();resumeRefresh=true;super.onPause() }
@@ -312,16 +313,60 @@ class MainActivity : AppCompatActivity() {
     private fun watchMultiPick() {
         val chosen=multiPick.mapNotNull {id->displayed.firstOrNull {it.id==id} ?: ContentRepository.channelById(id)}
         if(chosen.size<2){toast("Select at least two channels.");return}
+        exitMultiPick()
+        launchMultiview(chosen,null)
+    }
+    private fun launchMultiview(chosen:List<Channel>,layout:String?) {
         val pool=displayed.filter {!it.isSeries && it.streamUrl.isNotBlank()}.take(3000)
         val poolTitle=category
-        exitMultiPick();returnFocusPending=true;stopPreview()
+        returnFocusPending=true;stopPreview()
         lifecycleScope.launch {
             // Pool first: the last queue created stays in memory, and that should be the chosen channels.
             val poolKey=withContext(Dispatchers.IO){ContentRepository.createQueue(this@MainActivity,pool)}
             val key=withContext(Dispatchers.IO){ContentRepository.createQueue(this@MainActivity,chosen)}
-            startActivity(Intent(this@MainActivity,MultiViewActivity::class.java).putExtra(PlayerActivity.EXTRA_QUEUE,key)
-                .putExtra(MultiViewActivity.EXTRA_PANES,chosen.size).putExtra(MultiViewActivity.EXTRA_POOL,poolKey).putExtra(MultiViewActivity.EXTRA_POOL_TITLE,poolTitle))
+            val open=Intent(this@MainActivity,MultiViewActivity::class.java).putExtra(PlayerActivity.EXTRA_QUEUE,key)
+                .putExtra(MultiViewActivity.EXTRA_PANES,chosen.size).putExtra(MultiViewActivity.EXTRA_POOL,poolKey).putExtra(MultiViewActivity.EXTRA_POOL_TITLE,poolTitle)
+            if(layout!=null)open.putExtra(MultiViewActivity.EXTRA_LAYOUT,layout)
+            startActivity(open)
         }
+    }
+    /** Tools > Multiview: saved presets open in one click; otherwise pick channels in place. */
+    private fun multiviewMenu() {
+        val presets=MultiviewPresets.all(this)
+        if(presets.isEmpty()){startMultiPick(null);return}
+        val labels=listOf("Pick channels here")+presets.map {"▶ ${it.name} (${it.ids.size})"}+listOf("Delete a preset")
+        AlertDialog.Builder(this).setTitle("Multiview").setItems(labels.toTypedArray()){_,n->
+            when {
+                n==0 -> startMultiPick(null)
+                n<=presets.size -> {
+                    val p=presets[n-1]
+                    val chosen=p.ids.mapNotNull {id->catalog.firstOrNull {it.id==id} ?: ContentRepository.channelById(id)}
+                    if(chosen.size<2)toast("Most channels in \"${p.name}\" aren't in your current source.")
+                    else {if(chosen.size<p.ids.size)toast("${p.ids.size-chosen.size} channel(s) in this preset are missing from your source.");launchMultiview(chosen,p.layout)}
+                }
+                else -> AlertDialog.Builder(this).setTitle("Delete preset").setItems(presets.map {it.name}.toTypedArray()){_,d->
+                    MultiviewPresets.delete(this,presets[d].name);toast("Deleted \"${presets[d].name}\".")
+                }.setNegativeButton("Cancel",null).show()
+            }
+        }.setNegativeButton("Cancel",null).show()
+    }
+    /** Pops a notice when a starred Sports channel goes live. First check sums up what's already live. */
+    private val alertedLive=mutableSetOf<String>()
+    private var sportsAlertsPrimed=false
+    private fun checkSportsAlerts() {
+        if(!prefs.sportsAlerts || catalog.isEmpty())return
+        val favorites=prefs.favorites();if(favorites.isEmpty())return
+        val now=System.currentTimeMillis()
+        val live=catalog.filter {it.section==Section.SPORTS && it.id in favorites}.mapNotNull {ch->
+            val programme=ContentRepository.nowAndNext(ch.epgChannelId).first
+            if(SportsNow.isLiveNow(ch,programme,now))Triple(ch,programme,ch.id+":"+(programme?.startMillis ?: 0L)) else null
+        }
+        val fresh=live.filter {alertedLive.add(it.third)}
+        if(!sportsAlertsPrimed){
+            sportsAlertsPrimed=true
+            if(fresh.size>1){toast("🔴 ${fresh.size} of your starred sports channels are live now. See Sports › Live now.");return}
+        }
+        fresh.take(2).forEach {(ch,programme,_)->toast("🔴 Live now: ${prefs.displayChannel(ch).name}"+(programme?.title?.let {" • $it"} ?: ""))}
     }
     private fun openItem(ch:Channel) {
         if(multiPicking){toggleMultiPick(ch);return}
@@ -446,14 +491,14 @@ class MainActivity : AppCompatActivity() {
     }
     private fun playbackPreferences() {
         stopPreview()
-        val checked=booleanArrayOf(prefs.autoPlay,prefs.subtitleEnabled,prefs.hideDuplicates,prefs.channelPreview)
-        AlertDialog.Builder(this).setTitle("Playback preferences").setMultiChoiceItems(arrayOf("Autoplay the next episode","Enable subtitles when available","Hide duplicate channel names","Muted channel preview when highlighted"),checked){_,i,value->
-            when(i){0->prefs.autoPlay=value;1->prefs.subtitleEnabled=value;2->prefs.hideDuplicates=value;3->prefs.channelPreview=value}
+        val checked=booleanArrayOf(prefs.autoPlay,prefs.subtitleEnabled,prefs.hideDuplicates,prefs.channelPreview,prefs.sportsAlerts)
+        AlertDialog.Builder(this).setTitle("Playback preferences").setMultiChoiceItems(arrayOf("Autoplay the next episode","Enable subtitles when available","Hide duplicate channel names","Muted channel preview when highlighted","Alert when a starred sports channel goes live"),checked){_,i,value->
+            when(i){0->prefs.autoPlay=value;1->prefs.subtitleEnabled=value;2->prefs.hideDuplicates=value;3->prefs.channelPreview=value;4->prefs.sportsAlerts=value}
         }.setPositiveButton("Done"){_,_->applyFilter()}.show()
     }
     /** Multiview channels are picked right in the browser; the first one picked is the main view. */
     private fun multiview() {
-        startMultiPick(null)
+        multiviewMenu()
     }
     private fun joinRoom() {
         val address=EditText(this).apply {hint="Host TV URL, e.g. http://192.168.1.20:8091";inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI}

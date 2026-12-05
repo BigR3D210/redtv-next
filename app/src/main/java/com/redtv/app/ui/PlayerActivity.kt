@@ -50,6 +50,8 @@ class PlayerActivity : AppCompatActivity() {
     private var host: RoomSyncServer? = null
     private var following = false
     private val ratios = intArrayOf(0, 3, 4)
+    private var statsView: android.widget.TextView? = null
+    private val statsTick = object : Runnable { override fun run() { updateStats(); handler.postDelayed(this, 1000) } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,6 +104,7 @@ class PlayerActivity : AppCompatActivity() {
         if (queue.isNotEmpty()) playCurrent(position)
         if (sleepAt > 0) handler.postDelayed(sleep, (sleepAt - System.currentTimeMillis()).coerceAtLeast(0))
         startFollowing()
+        if (statsView != null) handler.post(statsTick)
     }
 
     private fun playCurrent(at: Long? = null) {
@@ -142,7 +145,8 @@ class PlayerActivity : AppCompatActivity() {
         val choices = arrayOf("Multiview with this channel", "Retry playback", "Previous channel", "Picture size", "Audio track", "Subtitles / CC",
             "Auto-play next episode: ${if (prefs.autoPlay) "On" else "Off"}", "Sleep timer",
             if (host != null) "Stop sharing playback" else "Share playback with another TV",
-            if (following) "Stop following TV" else "Playback language preferences")
+            if (following) "Stop following TV" else "Playback language preferences",
+            if (statsView != null) "Hide stream info" else "Stream info")
         AlertDialog.Builder(this).setTitle("Playback options").setItems(choices) { _, which ->
             when (which - 1) {
                 -1 -> openMultiview()
@@ -159,6 +163,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (mins > 0) handler.postDelayed(sleep, mins * 60_000L)
                 }.show()
                 7 -> if (host != null) stopRoom() else startHost()
+                9 -> toggleStats()
                 8 -> if (following) { stopRoom(); intent.removeExtra(EXTRA_ROOM_URL); intent.removeExtra(EXTRA_ROOM_TOKEN) } else languageOptions()
             }
         }.show()
@@ -170,6 +175,42 @@ class PlayerActivity : AppCompatActivity() {
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(MainActivity.EXTRA_MULTI_WITH, ch.id))
         finish()
+    }
+
+    /** Stream info overlay: what the stream is doing right now, refreshed every second. */
+    private fun toggleStats() {
+        statsView?.let { b.root.removeView(it); statsView = null; handler.removeCallbacks(statsTick); return }
+        val view = android.widget.TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt()); setBackgroundColor(0xCC000000.toInt()); textSize = 13f
+            typeface = android.graphics.Typeface.MONOSPACE; setPadding(24, 16, 24, 16)
+        }
+        b.root.addView(view, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.START).apply { setMargins(24, 24, 24, 24) })
+        statsView = view
+        handler.post(statsTick)
+    }
+
+    private fun updateStats() {
+        val view = statsView ?: return
+        val e = engine ?: return
+        val p = e.player
+        val video = p.videoFormat
+        val audio = p.audioFormat
+        val state = when (p.playbackState) { 1 -> "IDLE"; 2 -> "BUFFERING"; 3 -> if (p.isPlaying) "PLAYING" else "PAUSED"; 4 -> "ENDED"; else -> "?" }
+        val buffer = ((p.bufferedPosition - p.currentPosition).coerceAtLeast(0) / 100) / 10.0
+        val lines = mutableListOf(
+            "Stream info  (Options > Hide stream info)",
+            "State      $state",
+            "Buffer     ${buffer}s ahead",
+            "Video      " + (video?.let { "${it.width}x${it.height}" + (if (it.frameRate > 0) " @ ${"%.2f".format(it.frameRate)}fps" else "") + " ${it.sampleMimeType?.substringAfter('/') ?: ""}" } ?: "-"),
+            "Bitrate    " + (video?.bitrate?.takeIf { it > 0 }?.let { "${it / 1000} kbps (stream)" } ?: "-"),
+            "Network    " + (if (e.bandwidthBps > 0) "${e.bandwidthBps / 1000} kbps (measured)" else "-"),
+            "Audio      " + (audio?.let { "${it.sampleMimeType?.substringAfter('/') ?: ""} ${it.channelCount}ch" } ?: "-"),
+            "Dropped    ${e.droppedFrames} frames",
+            "Stalls     ${e.stalls}",
+            "Errors     ${e.errors}" + (e.lastError?.let { "  last: $it" } ?: "")
+        )
+        if (p.isCurrentMediaItemLive) lines += "Live delay " + (p.currentLiveOffset.takeIf { it != androidx.media3.common.C.TIME_UNSET }?.let { "${it / 1000}s behind live" } ?: "-")
+        view.text = lines.joinToString("\n")
     }
 
     private fun languageOptions() {

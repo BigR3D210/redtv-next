@@ -16,6 +16,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import com.redtv.app.data.Prefs
 import com.redtv.app.data.ContentRepository
 import com.redtv.app.model.Channel
@@ -40,6 +41,18 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
                 .setTargetBufferBytes(24 * 1024 * 1024).build()).build()
     var channel: Channel? = null
         private set
+    /** Live numbers for the Stream info overlay. Reset when a new item starts. */
+    var droppedFrames = 0L
+        private set
+    var stalls = 0
+        private set
+    var errors = 0
+        private set
+    var lastError: String? = null
+        private set
+    var bandwidthBps = 0L
+        private set
+    private var wasReady = false
     private var released = false
     private val retry = Runnable { if (!released) {
         if (channel?.isVod == false) player.seekToDefaultPosition()
@@ -92,12 +105,13 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
                 handler.removeCallbacks(stalled)
                 handler.removeCallbacks(stable)
                 when (state) {
-                    Player.STATE_READY -> { policy.ready(); status(null); save(); handler.postDelayed(stable,60_000) }
-                    Player.STATE_BUFFERING -> { status("Buffering…"); handler.postDelayed(stalled,30_000) }
+                    Player.STATE_READY -> { wasReady = true; policy.ready(); status(null); save(); handler.postDelayed(stable,60_000) }
+                    Player.STATE_BUFFERING -> { if (wasReady) stalls++; status("Buffering…"); handler.postDelayed(stalled,30_000) }
                     Player.STATE_ENDED -> { save(completed = true); ended() }
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
+                errors++; lastError = error.errorCodeName
                 when (error.errorCode) {
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
@@ -112,6 +126,10 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
                 }
             }
         })
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, droppedFrames: Int, elapsedMs: Long) { this@PlaybackEngine.droppedFrames += droppedFrames }
+            override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) { bandwidthBps = bitrateEstimate }
+        })
         handler.postDelayed(checkpoint, 10_000)
     }
 
@@ -123,6 +141,7 @@ class PlaybackEngine(context: Context, private val prefs: Prefs,
         handler.removeCallbacks(stable)
         channel = item
         policy.begin()
+        droppedFrames = 0; stalls = 0; errors = 0; lastError = null; wasReady = false
         http.setUserAgent(ContentRepository.config?.userAgent ?: Http.userAgent)
         http.setDefaultRequestProperties(item.headers)
         player.setMediaItem(MediaItem.fromUri(item.streamUrl), if (item.isVod) position.coerceAtLeast(0) else C.TIME_UNSET)

@@ -2,6 +2,7 @@ package com.redtv.app.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.widget.*
@@ -10,6 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import androidx.media3.ui.PlayerView
 import com.redtv.app.R
 import com.redtv.app.data.ContentRepository
 import com.redtv.app.data.Prefs
@@ -32,6 +34,13 @@ class GuideActivity:AppCompatActivity() {
     private var pickMax=0
     private val picked=linkedSetOf<String>()
     private var pickButton:Button?=null
+    /** Muted preview of the highlighted channel (uses the same Playback preferences switch as the browser). */
+    private lateinit var previewBox:FrameLayout
+    private lateinit var previewView:PlayerView
+    private lateinit var previewLabel:TextView
+    private var previewEngine:PlaybackEngine?=null
+    private var previewJob:Job?=null
+    private var previewId:String?=null
     private val span=3*60*60*1000L
     private val format=SimpleDateFormat("EEE h:mm a",Locale.getDefault())
     private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
@@ -51,7 +60,15 @@ class GuideActivity:AppCompatActivity() {
         root.addView(controls)
         times=LinearLayout(this);root.addView(times)
         rows=RecyclerView(this).apply {layoutManager=LinearLayoutManager(this@GuideActivity)}
-        root.addView(rows,LinearLayout.LayoutParams(-1,0,1f));setContentView(root)
+        root.addView(rows,LinearLayout.LayoutParams(-1,0,1f))
+        val frame=FrameLayout(this);frame.addView(root,FrameLayout.LayoutParams(-1,-1))
+        previewBox=FrameLayout(this).apply {visibility=android.view.View.GONE;setBackgroundColor(android.graphics.Color.BLACK);setPadding(dp(2),dp(2),dp(2),dp(2))}
+        previewView=PlayerView(this).apply {useController=false;isFocusable=false}
+        previewBox.addView(previewView,FrameLayout.LayoutParams(-1,-1))
+        previewLabel=TextView(this).apply {setTextColor(-1);textSize=12f;setBackgroundColor(0xAA000000.toInt());setPadding(dp(6),dp(3),dp(6),dp(3));maxLines=2}
+        previewBox.addView(previewLabel,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        frame.addView(previewBox,FrameLayout.LayoutParams(dp(300),dp(169),Gravity.TOP or Gravity.END).apply {setMargins(0,dp(10),dp(18),0)})
+        setContentView(frame)
         lifecycleScope.launch {
             withContext(Dispatchers.IO){if(!ContentRepository.hasAny())ContentRepository.restore(prefs)}
             channels=prefs.orderedChannels(ContentRepository.allChannels()).filter {it.kind==ContentKind.LIVE && !prefs.isHidden(it.id)}
@@ -70,6 +87,7 @@ class GuideActivity:AppCompatActivity() {
             override fun onBindViewHolder(holder:Row,position:Int) {
                 val ch=items[position];holder.box.removeAllViews()
                 val name=Button(this@GuideActivity).apply {text=ch.name;textSize=14f;isAllCaps=false;if(pickMax>0)mark(this,ch);setOnClickListener{if(pickMax>0)toggle(ch,this) else watch(ch)}}
+                name.setOnFocusChangeListener {_,focused->if(focused)preview(ch)}
                 holder.box.addView(name,LinearLayout.LayoutParams(dp(175),dp(76)))
                 val track=LinearLayout(this@GuideActivity);holder.box.addView(track,LinearLayout.LayoutParams(0,dp(76),1f))
                 val slots=GuideTimeline.slots(ContentRepository.epg[ch.epgChannelId].orEmpty(),start,start+span)
@@ -80,6 +98,7 @@ class GuideActivity:AppCompatActivity() {
                         minWidth=0;minimumWidth=0;setPadding(dp(4),0,dp(4),0)
                         setBackgroundResource(R.drawable.bg_card)
                         if(p!=null && System.currentTimeMillis() in p.startMillis until p.stopMillis)setTextColor(getColor(R.color.accent))
+                        setOnFocusChangeListener {_,focused->if(focused)preview(ch)}
                         setOnClickListener {
                             if(pickMax>0)toggle(ch,name) else if(p==null)watch(ch) else AlertDialog.Builder(this@GuideActivity).setTitle(p.title)
                                 .setMessage("${ch.name}\n${format.format(Date(p.startMillis))}\n\n${p.description.orEmpty()}")
@@ -95,6 +114,26 @@ class GuideActivity:AppCompatActivity() {
         val key=withContext(Dispatchers.IO){ContentRepository.createQueue(this@GuideActivity,channels)}
         startActivity(Intent(this@GuideActivity,PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_QUEUE,key).putExtra(PlayerActivity.EXTRA_INDEX,channels.indexOfFirst{it.id==ch.id}))
     }}
+    private fun preview(ch:Channel) {
+        if(!prefs.channelPreview || ch.streamUrl.isBlank())return
+        if(previewId==ch.id && (previewEngine!=null || previewJob?.isActive==true))return
+        stopPreview();previewId=ch.id
+        previewJob=lifecycleScope.launch {
+            delay(800)
+            val title=listOfNotNull(prefs.displayChannel(ch).name,ContentRepository.nowAndNext(ch.epgChannelId).first?.title).joinToString(" • ")
+            previewLabel.text=title;previewBox.visibility=android.view.View.VISIBLE
+            val engine=PlaybackEngine(this@GuideActivity,prefs,{message->previewLabel.text=if(message==null)title else "$title\n$message"},recordHistory=false,compactBuffer=true)
+            engine.setAudioEnabled(false);engine.limitVideoSize(640,360)
+            previewEngine=engine;previewView.player=engine.player;engine.play(ch)
+        }
+    }
+    private fun stopPreview() {
+        previewId=null;previewJob?.cancel();previewJob=null
+        if(::previewView.isInitialized)previewView.player=null
+        previewEngine?.release();previewEngine=null
+        if(::previewBox.isInitialized)previewBox.visibility=android.view.View.GONE
+    }
+    override fun onPause(){stopPreview();super.onPause()}
     private fun updateHeading() {
         val window="${format.format(Date(start))}–${SimpleDateFormat("h:mm a",Locale.getDefault()).format(Date(start+span))}"
         heading.text=when {

@@ -73,7 +73,7 @@ class MultiViewActivity : AppCompatActivity() {
         queueKey = savedInstanceState?.getString(PlayerActivity.EXTRA_QUEUE) ?: intent.getStringExtra(PlayerActivity.EXTRA_QUEUE)
         channels.addAll(queueKey?.let { ContentRepository.readQueue(this, it) }.orEmpty().filter { !it.isSeries && it.streamUrl.isNotBlank() }.take(MAX_PANES))
         if (channels.isEmpty()) channels.addAll(intent.getStringArrayListExtra(PlayerActivity.EXTRA_IDS).orEmpty().mapNotNull { ContentRepository.channelById(it) }.filter { !it.isSeries }.take(MAX_PANES))
-        layout = MultiviewLayout.pick(MultiviewLayout.named(savedInstanceState?.getString("layout") ?: store.getString("layout", null)), channels.size)
+        layout = MultiviewLayout.pick(MultiviewLayout.named(savedInstanceState?.getString("layout") ?: intent.getStringExtra(EXTRA_LAYOUT) ?: store.getString("layout", null)), channels.size)
         active = (savedInstanceState?.getInt("active") ?: 0).coerceIn(0, (channels.size - 1).coerceAtLeast(0))
         pickingFor = savedInstanceState?.getInt("pickingFor", -1) ?: -1
         savedInstanceState?.getBundle("positions")?.let { bundle -> bundle.keySet().forEach { positions[it] = bundle.getLong(it) } }
@@ -199,7 +199,7 @@ class MultiViewActivity : AppCompatActivity() {
     private fun updateHelp() {
         help.text = layout.title + " • " +
             (if (layout == MultiviewLayout.MAIN) "OK on a small view makes it main • OK on main for options" else "OK on a view for audio and options") +
-            " • Menu: layout"
+            " • Menu: layout / save preset"
     }
 
     private fun onPaneClicked(i: Int) {
@@ -332,7 +332,19 @@ class MultiViewActivity : AppCompatActivity() {
         val labels = all.map { (if (it == layout) "✓ " else "") + it.title + if (channels.size > it.slots) " (keeps first ${it.slots})" else "" }
         AlertDialog.Builder(this).setTitle("Multiview layout")
             .setItems(labels.toTypedArray()) { _, n -> switchLayout(all[n]) }
+            .setNeutralButton("Save as preset") { _, _ -> savePreset() }
             .setNegativeButton("Close", null).show()
+    }
+
+    /** Saves these channels + this layout so Tools > Multiview can reopen them in one click. */
+    private fun savePreset() {
+        if (channels.size < 2) { android.widget.Toast.makeText(this, "Add at least two channels first.", android.widget.Toast.LENGTH_SHORT).show(); return }
+        val input = EditText(this).apply { hint = "Preset name, e.g. NFL Sunday"; isSingleLine = true }
+        AlertDialog.Builder(this).setTitle("Save multiview preset").setView(input).setPositiveButton("Save") { _, _ ->
+            val name = input.text.toString().trim().ifBlank { channels.joinToString(" + ") { prefs.displayChannel(it).name }.take(40) }
+            MultiviewPresets.save(this, MultiviewPresets.Preset(name, channels.map { it.id }, layout.name))
+            android.widget.Toast.makeText(this, "Saved \"$name\". Open it from Tools > Multiview.", android.widget.Toast.LENGTH_LONG).show()
+        }.setNegativeButton("Cancel", null).show()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -357,6 +369,7 @@ class MultiViewActivity : AppCompatActivity() {
         const val EXTRA_PANES = "panes"
         const val EXTRA_POOL = "pool"
         const val EXTRA_POOL_TITLE = "poolTitle"
+        const val EXTRA_LAYOUT = "layout"
         private const val MAX_PANES = 4
         private const val STAGGER_MS = 800L
         private const val BORDER = 6

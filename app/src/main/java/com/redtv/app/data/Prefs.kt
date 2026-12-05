@@ -38,6 +38,9 @@ class Prefs(context: Context, private val store: TextStore = PrivateStore(contex
     var autoPlay: Boolean
         get() = sp.getBoolean("autoplay",false)
         set(v) { sp.edit().putBoolean("autoplay",v).apply() }
+    var sportsAlerts: Boolean
+        get() = sp.getBoolean("sports_alerts", true)
+        set(v) { sp.edit().putBoolean("sports_alerts", v).apply() }
     var channelPreview: Boolean
         get() = sp.getBoolean("channel_preview", false)
         set(v) { sp.edit().putBoolean("channel_preview", v).apply() }
