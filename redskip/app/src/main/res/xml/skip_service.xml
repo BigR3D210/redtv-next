@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only these streaming apps are watched; RedSkip never sees anything else on the TV. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/service_description"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="250"
+    android:packageNames="com.netflix.ninja,com.hulu.livingroomplus,com.wbd.stream,com.disney.disneyplus,com.amazon.amazonvideo.livingroom,com.apple.atve.androidtv.appletv,com.crunchyroll.crunchyroid,com.crunchyroll.tv"
+    android:settingsActivity="com.redtv.redskip.MainActivity" />

@@ -13,3 +13,7 @@ app/build/
 *.keystore
 /.toolchain/
 /artifacts/
+redskip/app/build/
+redskip/.gradle/
+redskip/build/
+redskip/keystore.properties
