@@ -138,8 +138,14 @@ class Prefs(context: Context, private val store: TextStore = PrivateStore(contex
     }
     fun searchChannels(channels: List<Channel>, query: String): List<Channel> {
         val names=overrides("names"); val groups=overrides("groups")
-        val text=query.trim()
-        return channels.filter { (names[it.id] ?: it.name).contains(text,true) || (groups[it.id] ?: it.category).contains(text,true) }
+        if (query.isBlank()) return channels
+        if (ChannelSearch.isExcluded(query)) return emptyList()
+        val matches = ChannelSearch.matcher(query)
+        return channels.filter {
+            val name = names[it.id] ?: it.name
+            val category = groups[it.id] ?: it.category
+            matches(name, category) && !ChannelSearch.isExcluded(it.name, it.category, name, category)
+        }
     }
     fun setChannelOrder(ids: List<String>) { saveList("order",ids.distinct()); sortMode="custom" }
     fun moveChannel(id: String,delta: Int,visibleIds: List<String>) {

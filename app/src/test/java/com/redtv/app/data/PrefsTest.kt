@@ -41,6 +41,37 @@ class PrefsTest {
         prefs.setChannelName(news.id,"Local ESPN news")
         assertEquals(items,prefs.searchChannels(items,"ESPN"))
     }
+    @Test fun leagueSearchMatchesWholeLeagueNotPiecesOfWords() {
+        val items=listOf(
+            Channel("nba","NBA TV","https://example.test/a"),
+            Channel("nba2","US: NBA2 | HD","https://example.test/b"),
+            Channel("bay","Green Bay News","https://example.test/c"),
+            Channel("bay2","GreenBay News","https://example.test/h"),
+            Channel("wnba","WNBA HD","https://example.test/d"),
+            Channel("cat","Spurs vs Lakers","https://example.test/e",category="US | NBA"),
+            Channel("nba2k","NBA2K Tournament","https://example.test/f"),
+            Channel("nhl","NHL Network","https://example.test/g")
+        )
+        assertEquals(listOf("nba","nba2","cat"),prefs.searchChannels(items,"NBA").map{it.id})
+        assertEquals(listOf("cat"),prefs.searchChannels(items,"NBA Spurs").map{it.id})
+        assertEquals(listOf("nhl"),prefs.searchChannels(items,"nhl").map{it.id})
+        assertEquals(listOf("bay"),prefs.searchChannels(items,"green ba").map{it.id})
+    }
+    @Test fun wnbaIsExcludedFromEveryNonBlankSearchEvenWithRenamedChannels() {
+        val items=listOf(
+            Channel("one","WNBA Basketball","https://example.test/a"),
+            Channel("two","Basketball Match","https://example.test/b",category="WNBA HD"),
+            Channel("three","Women's National Basketball Association","https://example.test/c"),
+            Channel("four","Basketball News","https://example.test/d"),
+            Channel("five","W NBA Basketball","https://example.test/e"),
+            Channel("six","WNBALEAGUEPASS Basketball","https://example.test/f")
+        )
+        prefs.setChannelName("one","Basketball")
+        prefs.setChannelCategory("two","Sports")
+        assertEquals(listOf("four"),prefs.searchChannels(items,"Basketball").map{it.id})
+        assertTrue(prefs.searchChannels(items,"WNBA").isEmpty())
+        assertEquals(items,prefs.searchChannels(items,""))
+    }
     @Test fun resumeIsIndependentBetweenProviders() {
         prefs.activeProfileId = "a"
         prefs.setResumePosition("movie_12", 45000)

@@ -12,6 +12,8 @@ A free native Android TV / Fire TV / Google TV player. No app account, ads, subs
 - Channel rename, category override, pinning, move earlier/later and name/number/category sorting on TV.
 - Paired laptop/phone browser editor: search, bulk favorite/hide/category operations, rename/reorder, source editing and send a media link to TV.
 - Direct HTTP(S) media links, local/USB video picker where the device provides one, and a laptop media companion with seeking support.
+- League-aware search across TV, multiview and the laptop editor; WNBA-tagged entries are excluded from search results without deleting them.
+- Optional [magnet-link video relay](companion/magnet/README.md) for authorized media, with verified startup buffering and seekable HTTP playback.
 - Two- or four-pane multiview, one audible pane, replace/remove/retry and full screen.
 - Paired room playback: a second TV follows the host's channel, play/pause and timing when the stream supports it.
 - Three-hour TV guide timeline with earlier/later navigation, favorites filter and program details.

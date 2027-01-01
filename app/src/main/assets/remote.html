@@ -11,7 +11,24 @@ let csrf='',channels=[],selected=new Set(),limit=100;
 const $=s=>document.querySelector(s),status=t=>$('#status').textContent=t;
 async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','X-CSRF-Token':csrf},body:new URLSearchParams(data)});const t=await r.text();if(!r.ok)throw Error(t);status(t)}
 async function load(){const r=await fetch('/api');if(!r.ok)throw Error('Enter the code on your TV to pair.');const d=await r.json();csrf=d.csrf;channels=d.channels;document.querySelector("#sort [name=mode]").value=d.sort||"custom";if(!document.querySelector("#source").dataset.loaded){document.querySelector("#source [name=type]").value=d.sourceType==="xtream"?"xtream":"m3u";document.querySelector("#source [name=name]").value=d.sourceName||"";document.querySelector("#source").dataset.loaded="true";}$('#pair').hidden=true;$('main').hidden=false;render()}
-function shown(){let q=$('#search').value.toLowerCase();return channels.filter(c=>(c.name+' '+c.category).toLowerCase().includes(q)&&(!$('#onlyHidden').checked||c.hidden))}
+function shown(){
+  const query=$('#search').value.trim().toLowerCase(), onlyHidden=$('#onlyHidden').checked;
+  const leagues=new Set(['nba','wnba','nfl','nhl','mlb','ncaa','ncaab','ncaaf','ufc','mls','wwe']);
+  const suffix='(?:[0-9]+)?(?:tv)?(?:fhd|uhd|hd|sd|4k)?(?![\\p{L}\\p{N}])';
+  const leaguePattern=token=>new RegExp('(^|[^\\p{L}\\p{N}])'+token+suffix,'iu');
+  const terms=query.match(/[\p{L}\p{N}]+/gu)||[];
+  const hasLeague=terms.some(token=>leagues.has(token));
+  const checks=hasLeague?terms.map(token=>leagues.has(token)?leaguePattern(token):token):[];
+  const excluded=/(^|[^\p{L}\p{N}])w[\s.\-]*n[\s.\-]*b[\s.\-]*a/iu;
+  const fullWnba=/\bwomen(?:['\u2019]s|s)?\s+national\s+basketball\s+association\b/iu;
+  return channels.filter(c=>{
+    if(onlyHidden&&!c.hidden)return false;
+    if(!query)return true;
+    const fields=[c.name.toLowerCase(),c.category.toLowerCase()];
+    if(c.searchExcluded||fields.some(field=>excluded.test(field)||fullWnba.test(field)))return false;
+    return hasLeague?checks.every(check=>fields.some(field=>typeof check==='string'?field.includes(check):check.test(field))):fields.some(field=>field.includes(query));
+  });
+}
 function render(){const rows=shown();$('#count').textContent=rows.length+' items; '+selected.size+' selected';$('#list').replaceChildren();for(const c of rows.slice(0,limit)){const tr=document.createElement('tr'),td=document.createElement('td'),check=document.createElement('input');check.type='checkbox';check.checked=selected.has(c.id);check.onchange=()=>{if(check.checked)selected.add(c.id);else selected.delete(c.id);$('#count').textContent=rows.length+' items; '+selected.size+' selected'};td.append(check);tr.append(td);for(const text of [c.name+(c.favorite?' ★':'')+(c.hidden?' (hidden)':''),c.category]){const cell=document.createElement('td');cell.textContent=text;tr.append(cell)}const actions=document.createElement('td');for(const [action,label] of [['name','Rename'],['up','↑'],['down','↓']]){let b=document.createElement('button');b.textContent=label;b.onclick=()=>apply(action,undefined,[c.id]);actions.append(b)}tr.append(actions);$('#list').append(tr)}$('#more').hidden=rows.length<=limit}
 async function apply(action,value,ids=[...selected]){try{if(!ids.length)throw Error('Select at least one item.');if(ids.length>500)throw Error('Select at most 500 items.');if(value===undefined&&['name','category'].includes(action)){value=prompt(action==='name'?'New name (blank resets)':'Category (blank resets)');if(value===null)return}await post('/channels',{ids:ids.join('\n'),action,value:value||''});await load()}catch(e){status(e.message)}}
 for(const form of document.querySelectorAll('form'))form.onsubmit=async e=>{e.preventDefault();try{await post('/'+form.id,Object.fromEntries(new FormData(form)));if(form.id==='pair')form.reset();if(form.id==='source'){form.reset();delete form.dataset.loaded;}await load()}catch(e){status(e.message)}};

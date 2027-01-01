@@ -302,7 +302,7 @@ class MultiViewActivity : AppCompatActivity() {
         val choices = ContentRepository.allChannels().filter { !it.isSeries && it.streamUrl.isNotBlank() && !prefs.isHidden(it.id) }.sortedBy { it.name.lowercase() }
         val input = EditText(this).apply { hint = "Search channels"; isSingleLine = true }
         AlertDialog.Builder(this).setTitle("Find a channel").setView(input).setPositiveButton("Search") { _, _ ->
-            val matches = choices.filter { it.name.contains(input.text.toString(), true) }.take(200)
+            val matches = prefs.searchChannels(choices, input.text.toString()).take(200)
             AlertDialog.Builder(this).setTitle("Choose a channel").setItems(matches.map { prefs.displayChannel(it).name }.toTypedArray()) { _, chosen ->
                 setPaneChannel(index, matches[chosen])
             }.setNegativeButton("Cancel", null).show()

@@ -1,6 +1,7 @@
 package com.redtv.app.net
 
 import com.google.gson.Gson
+import com.redtv.app.data.ChannelSearch
 import com.redtv.app.data.ContentRepository
 import com.redtv.app.data.Prefs
 import com.redtv.app.model.RemoteConfig
@@ -29,10 +30,13 @@ class ConfigServer(port: Int, private val prefs: Prefs, code: String,
             }
             identity == null || prefs.activeProfile()?.id != profileId -> response(Response.Status.FORBIDDEN, "Pair with the code on your TV.")
             session.method == Method.GET && session.uri == "/api" -> {
-                val channels = prefs.orderedChannels(ContentRepository.allChannels()).map { original ->
+                val originals = ContentRepository.allChannels().associateBy { it.id }
+                val channels = prefs.orderedChannels(originals.values.toList()).map { original ->
                     val ch = prefs.displayChannel(original)
                     mapOf("id" to ch.id, "name" to ch.name, "category" to ch.category,
-                        "favorite" to prefs.isFavorite(ch.id), "hidden" to prefs.isHidden(ch.id))
+                        "favorite" to prefs.isFavorite(ch.id), "hidden" to prefs.isHidden(ch.id),
+                        "searchExcluded" to (ChannelSearch.isExcluded(ch.name, ch.category) ||
+                            originals[ch.id]?.let { ChannelSearch.isExcluded(it.name, it.category) } == true))
                 }
                 response(Response.Status.OK, gson.toJson(mapOf("csrf" to identity.csrf, "channels" to channels, "sort" to prefs.sortMode,
                     "sourceName" to prefs.activeProfile()?.name, "sourceType" to (prefs.activeProfile()?.manual?.source ?: prefs.cachedConfig?.source)?.type)), "application/json")
